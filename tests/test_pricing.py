@@ -71,3 +71,21 @@ def test_the_committed_table_prices_every_menu_model():
             table = prices.get(harness, {}).get(entry["id"])
             assert table, f"prices.toml is missing [{harness}.{entry['id']}]"
             assert table["input"] > 0 and table["output"] > 0
+
+
+def test_antigravity_cached_tokens_price_at_cache_read_rate():
+    import pytest
+
+    row = {
+        "harness": "antigravity",
+        "model": "gemini-4-neon",
+        "usage": {
+            "input_tokens": 500_000,
+            "output_tokens": 100_000,
+            "thinking_tokens": 80_000,
+            "cache_read_input_tokens": 2_000_000,
+        },
+    }
+    # 0.5M * $3.00 + 0.1M * $15.00 + 2.0M * $0.15 = $1.50 + $1.50 + $0.30 = $3.30
+    # (output_tokens already includes thinking_tokens per Gemini API billing)
+    assert pricing.trial_cost(row, pricing.load()) == pytest.approx(3.30)

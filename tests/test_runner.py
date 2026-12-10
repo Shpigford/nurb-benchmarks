@@ -359,6 +359,7 @@ def test_usage_parsers_swallow_json_that_is_not_an_object():
         assert HARNESSES["claude"].usage(garbage) == {}
         assert HARNESSES["codex"].usage(garbage) == {}
         assert HARNESSES["grok"].usage(garbage) == {}
+        assert HARNESSES["antigravity"].usage(garbage) == {}
 
 
 def test_the_preamble_forbids_the_interactive_directives():
@@ -399,6 +400,23 @@ def test_real_adapters_build_the_documented_commands():
     assert ["--reasoning-effort", "high"] == grok[
         grok.index("--reasoning-effort"):grok.index("--reasoning-effort") + 2
     ]
+
+    agy = HARNESSES["antigravity"].command("do it", model="gemini-4-neon", effort="high")
+    assert agy[:3] == ["agy", "-p", "do it"]
+    assert "--dangerously-skip-permissions" in agy
+    assert "--disable-slash-commands" in agy
+    assert ["--output-format", "stream-json"] == agy[
+        agy.index("--output-format"):agy.index("--output-format") + 2
+    ]
+    assert ["--model", "gemini-4-neon"] == agy[agy.index("--model"):agy.index("--model") + 2]
+    assert ["--effort", "high"] == agy[agy.index("--effort"):agy.index("--effort") + 2]
+    settings = json.loads(agy[agy.index("--settings") + 1])
+    assert settings == {
+        "agentMode": "",
+        "artifactReviewPolicy": "always-proceed",
+        "allowNonWorkspaceAccess": False,
+        "permissions": {"allow": [], "ask": [], "deny": ["mcp(*)"]},
+    }
 
 
 def test_codex_runs_with_only_subscription_auth_in_its_home(tmp_path):
@@ -527,6 +545,183 @@ def test_grok_usage_parses_the_end_event():
     assert HARNESSES["grok"].usage("not json") == {}
 
 
+def test_antigravity_environment_disables_auto_update():
+    from nurb_evals.harness import HARNESSES
+
+    inherited = {"PATH": "/usr/bin"}
+    with HARNESSES["antigravity"].environment(inherited) as env:
+        assert env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+        assert env["PATH"] == "/usr/bin"
+    assert "AGY_CLI_DISABLE_AUTO_UPDATE" not in inherited
+
+
+def test_antigravity_usage_parses_stream_json_and_json_results():
+    from nurb_evals.harness import HARNESSES
+
+    agy = HARNESSES["antigravity"]
+    stream = "\n".join(
+        (
+            json.dumps(
+                {
+                    "event": "init",
+                    "conversation_id": "conv-1",
+                    "init": {"model": "gemini-4-neon", "permission_mode": "always-proceed"},
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "conversation_id": "conv-1",
+                        "step_index": 2,
+                        "state": "DONE",
+                        "step_type": "agent_response",
+                        "duration_seconds": 1.2,
+                        "usage": {
+                            "input_tokens": 500,
+                            "output_tokens": 40,
+                            "thinking_tokens": 20,
+                            "cache_read_tokens": 100,
+                            "total_tokens": 540,
+                        },
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "result",
+                    "result": {
+                        "conversation_id": "conv-1",
+                        "status": "SUCCESS",
+                        "response": "done\n",
+                        "duration_seconds": 6.88,
+                        "num_turns": 1,
+                        "usage": {
+                            "input_tokens": 10418,
+                            "output_tokens": 589,
+                            "thinking_tokens": 551,
+                            "cache_read_tokens": 8113,
+                            "total_tokens": 11007,
+                        },
+                    },
+                }
+            ),
+        )
+    )
+    assert agy.usage(stream) == {
+        "num_turns": 1,
+        "duration_ms": 6880,
+        "input_tokens": 10418,
+        "output_tokens": 589,
+        "thinking_tokens": 551,
+        "cache_read_input_tokens": 8113,
+    }
+
+    # A truncated stream with only step_update events must not report one step as
+    # the cumulative session total.
+    truncated = "\n".join(stream.splitlines()[:-1])
+    assert agy.usage(truncated) == {}
+
+    # Plain --output-format json puts the result fields at top level.
+    envelope = json.dumps(
+        {
+            "conversation_id": "conv-2",
+            "status": "SUCCESS",
+            "duration_seconds": 2.5,
+            "num_turns": 2,
+            "usage": {
+                "input_tokens": 300,
+                "output_tokens": 50,
+                "thinking_tokens": 10,
+                "cache_read_tokens": 900,
+                "total_tokens": 350,
+            },
+        }
+    )
+    assert agy.usage(envelope) == {
+        "num_turns": 2,
+        "duration_ms": 2500,
+        "input_tokens": 300,
+        "output_tokens": 50,
+        "thinking_tokens": 10,
+        "cache_read_input_tokens": 900,
+    }
+    assert agy.usage("not json") == {}
+
+
+def test_antigravity_trial_runs_fake_agy_end_to_end(tmp_path, monkeypatch):
+    """Drive the real Antigravity adapter through runner.trial against a fake agy
+    binary, proving argv, env, workspace AGENTS.md delivery, isolated nurb build,
+    version capture, stream-json usage parsing, and API-equivalent pricing."""
+    import os
+    import pytest
+    from nurb_evals import pricing
+    from nurb_evals.harness import HARNESSES
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    captured = tmp_path / "captured.json"
+    good_source = GOOD.read_text(encoding="utf-8")
+    fake_agy = bin_dir / "agy"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, subprocess, sys\n"
+        "if sys.argv[1:] == ['--version']:\n"
+        "    print('1.5.28')\n"
+        "    sys.exit(0)\n"
+        "assert os.environ.get('AGY_CLI_DISABLE_AUTO_UPDATE') == 'true'\n"
+        "assert (pathlib.Path.cwd() / 'AGENTS.md').read_text(encoding='utf-8').startswith('#')\n"
+        f"pathlib.Path({str(captured)!r}).write_text(json.dumps({{'argv': sys.argv[1:]}}), encoding='utf-8')\n"
+        f"pathlib.Path('parts/cable_clip.py').write_text({good_source!r}, encoding='utf-8')\n"
+        "subprocess.run(['nurb', 'build', 'cable_clip'], check=True, stdout=subprocess.DEVNULL)\n"
+        "events = [\n"
+        "    {'event': 'init', 'conversation_id': 'c1', 'init': {'model': 'gemini-4-neon', 'cwd': str(pathlib.Path.cwd()), 'permission_mode': 'always-proceed'}},\n"
+        "    {'event': 'step_update', 'step_update': {'conversation_id': 'c1', 'step_index': 1, 'state': 'DONE', 'step_type': 'tool', 'tool_name': 'run_command', 'tool_info': {'name': 'run_command', 'parameters': {'CommandLine': 'nurb build cable_clip'}, 'output': 'ok'}}},\n"
+        "    {'event': 'result', 'result': {'conversation_id': 'c1', 'status': 'SUCCESS', 'response': 'Built cable_clip.', 'duration_seconds': 4.25, 'num_turns': 1, 'usage': {'input_tokens': 100000, 'output_tokens': 20000, 'thinking_tokens': 15000, 'cache_read_tokens': 500000, 'total_tokens': 120000}}},\n"
+        "]\n"
+        "for ev in events:\n"
+        "    print(json.dumps(ev))\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    out = tmp_path / "results"
+    row = runner.trial(
+        HARNESSES["antigravity"], TASK, SEED, 1, out, model="gemini-4-neon", effort="high",
+    )
+
+    assert row["harness"] == "antigravity"
+    assert row["harness_version"] == "1.5.28"
+    assert (row["model"], row["effort"]) == ("gemini-4-neon", "high")
+    assert row["score"] == 1.0
+    assert row["error"] is None
+    assert row["usage"] == {
+        "num_turns": 1,
+        "duration_ms": 4250,
+        "input_tokens": 100000,
+        "output_tokens": 20000,
+        "thinking_tokens": 15000,
+        "cache_read_input_tokens": 500000,
+    }
+    # 0.1M * $3.00 + 0.02M * $15.00 + 0.5M * $0.15 = $0.30 + $0.30 + $0.075 = $0.675
+    assert pricing.trial_cost(row, pricing.load()) == pytest.approx(0.675)
+
+    argv = json.loads(captured.read_text(encoding="utf-8"))["argv"]
+    assert argv[0] == "-p" and runner.PREAMBLE in argv[1]
+    assert "--dangerously-skip-permissions" in argv
+    assert "--disable-slash-commands" in argv
+    assert ["--output-format", "stream-json"] == argv[
+        argv.index("--output-format"):argv.index("--output-format") + 2
+    ]
+    assert ["--model", "gemini-4-neon"] == argv[argv.index("--model"):argv.index("--model") + 2]
+    assert ["--effort", "high"] == argv[argv.index("--effort"):argv.index("--effort") + 2]
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["permissions"]["deny"] == ["mcp(*)"]
+    transcript = (out / "cable_clip" / "trial_1" / "transcript.txt").read_text(encoding="utf-8")
+    assert '"event": "result"' in transcript
+
+
 def test_runner_requires_the_complete_row_identity():
     import pytest
 
@@ -545,6 +740,23 @@ def test_runner_requires_the_complete_row_identity():
         ]
     )
     assert (args.model, args.effort) == ("haiku", "low")
+    agy_args = runner.parser().parse_args(
+        [
+            "--harness",
+            "antigravity",
+            "--seed",
+            str(SEED),
+            "--model",
+            "gemini-4-neon",
+            "--effort",
+            "medium",
+        ]
+    )
+    assert (agy_args.harness, agy_args.model, agy_args.effort) == (
+        "antigravity",
+        "gemini-4-neon",
+        "medium",
+    )
     for trials in ("0", "-1"):
         with pytest.raises(SystemExit):
             runner.parser().parse_args(
