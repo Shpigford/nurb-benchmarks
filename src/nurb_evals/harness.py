@@ -239,16 +239,120 @@ class GrokBuild:
         return keep
 
 
-HARNESSES = {h.name: h for h in (ClaudeCode(), Codex(), GrokBuild())}
+# Pin default mode, always-proceed artifact review, and workspace-only access,
+# and deny MCP tool calls for the session so personal settings and MCP servers
+# do not alter or block a trial.
+_AGY_SETTINGS = json.dumps(
+    {
+        "agentMode": "",
+        "artifactReviewPolicy": "always-proceed",
+        "allowNonWorkspaceAccess": False,
+        "permissions": {"allow": [], "ask": [], "deny": ["mcp(*)"]},
+    },
+    separators=(",", ":"),
+)
+
+
+class Antigravity:
+    """agy -p, headless print mode. --effort is native (low, medium, high, xhigh).
+
+    agy reads AGENTS.md from the workspace directory automatically, so the
+    materialized skill reaches the model without a separate flag. Permissions
+    are skipped because the trial runs unattended in a throwaway project
+    directory; that is the same trust model as any headless agent run on this
+    machine.
+
+    agy -p has no supported switch to skip the contributor's global skills
+    (~/.gemini/skills, ~/.agents/skills), global rules (~/.gemini/GEMINI.md and
+    ~/.gemini/AGENTS.md), plugins, or hooks, and saves each session under
+    ~/.gemini/antigravity-cli/conversations. Run agy rows from a clean profile
+    that has none of these.
+    """
+
+    name = "antigravity"
+    binary = "agy"
+
+    def environment(self, env):
+        clean = dict(env)
+        # Disable background self-updates so concurrent trials never race on
+        # update.lock, get cycled mid-session, or drift harness_version mid-run.
+        clean["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        return contextlib.nullcontext(clean)
+
+    def command(self, prompt, model=None, effort=None, instructions=None):
+        cmd = [
+            self.binary,
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
+            "--dangerously-skip-permissions",
+            "--disable-slash-commands",
+            "--settings",
+            _AGY_SETTINGS,
+        ]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
+        return cmd
+
+    def usage(self, stdout):
+        # stream-json ends with {"event": "result", "result": {...}};
+        # plain json output emits the result object directly at top level.
+        result = None
+        for line in reversed(stdout.splitlines()):
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("event") == "result" and isinstance(event.get("result"), dict):
+                result = event["result"]
+                break
+            if "event" not in event and isinstance(event.get("usage"), dict):
+                result = event
+                break
+        if result is None:
+            return {}
+        keep = {}
+        if "num_turns" in result:
+            keep["num_turns"] = result["num_turns"]
+        duration = result.get("duration_seconds")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            keep["duration_ms"] = round(duration * 1000)
+        tokens = result.get("usage") or {}
+        if not isinstance(tokens, dict):
+            return keep
+        for key in ("input_tokens", "output_tokens", "thinking_tokens"):
+            if key in tokens:
+                keep[key] = tokens[key]
+        # agy's input_tokens excludes cached reads; map cache_read_tokens to
+        # pricing.py's cache_read_input_tokens so list-price cost stays exact.
+        if "cache_read_tokens" in tokens:
+            keep["cache_read_input_tokens"] = tokens["cache_read_tokens"]
+        return keep
+
+
+HARNESSES = {h.name: h for h in (ClaudeCode(), Codex(), GrokBuild(), Antigravity())}
+
+
+def binary(name):
+    """The CLI executable for a harness (defaults to the harness name)."""
+    h = HARNESSES.get(name)
+    return getattr(h, "binary", name)
 
 
 def version(name):
     """The harness's own version string, recorded on every row: two runs of the same
     model through different harness versions are different rows."""
-    if shutil.which(name) is None:
+    exe = binary(name)
+    if shutil.which(exe) is None:
         return None
     try:
-        done = subprocess.run([name, "--version"], capture_output=True, text=True, timeout=15)
+        done = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return (done.stdout or done.stderr).strip().splitlines()[0] or None
+    lines = (done.stdout or done.stderr).strip().splitlines()
+    return lines[0] if lines else None

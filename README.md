@@ -16,7 +16,7 @@ Every scored check is stated in the task instruction; nothing unstated is ever g
 
 ## What a row is
 
-A leaderboard row is one model at one effort level, run through a real agent CLI (`claude` or `codex`) on the contributor's own subscription. That is deliberate: it benchmarks what a nurb user actually runs, which is the model, the harness, and the shipped skill together. Every trial records the harness version, nurb version, evals version, and a content revision over the task, scorer, harness adapters, shipped nurb package, and lockfile; changing any of them makes a different row.
+A leaderboard row is one model at one effort level, run through a real agent CLI (`claude`, `codex`, `grok`, or `agy`) on the contributor's own subscription. That is deliberate: it benchmarks what a nurb user actually runs, which is the model, the harness, and the shipped skill together. Every trial records the harness version, nurb version, evals version, and a content revision over the task, scorer, harness adapters, shipped nurb package, and lockfile; changing any of them makes a different row.
 
 Scoring is gate-then-grade. A part that does not build within the timeout, or builds anything other than exactly one solid, scores zero. Past the gate, three weighted stages: the printability rules under a context the task owns (0.3), the task's dimensional assertions against the B-rep (0.5), and flex probes that rebuild the part with a changed parameter and assert the geometry tracks, which catches hardcoded dimensions (0.2). Stage columns overlap by design: a part wrong at the stated size is wrong at every probed size too.
 
@@ -32,7 +32,7 @@ curl -fsSL https://nurb.app/bench.sh | sh
 
 It detects which agent CLIs you have, leads with the combo the leaderboard currently needs most (fewest pooled trials among the menu's models, for the CLIs you actually have), offers the rest of the models from a menu with their run counts so you never guess a spelling, asks how many rounds to run and says why more rounds mean a steadier number, runs them on your subscription three trials at a time (`--parallel` changes that; agent time is unchanged, wall clock divides), sanitizes the artifacts, and then offers to open the pull request itself with the GitHub CLI: branch, commit, push, fork only if you lack push access, PR URL printed. Every run is its own uniquely named directory, branch, and PR, so run it as many times as you like, even concurrently: more runs mean tighter numbers, and matching rows pool on the leaderboard no matter which PR they arrived in. Agents and scripts can skip every question with flags: `uv run python -m nurb_evals.contribute --harness claude --model claude-sonnet-5 --effort medium --pr yes`.
 
-The manual way needs `uv` and the `claude` or `codex` CLI installed and logged in to your own subscription. Then, from a clone of this repo:
+The manual way needs `uv` and a supported agent CLI (`claude`, `codex`, `grok`, or `agy`) installed and logged in to your own subscription. Then, from a clone of this repo:
 
 ```
 uv sync --locked
@@ -51,7 +51,7 @@ Cost: trials spend your subscription, not API credit. A cable_clip trial has run
 
 Each run leaves everything under `results/<harness>-<model>-<effort>/`: `results.jsonl` with one row per trial (full benchmark identity, score, stages, usage, durations), plus `<task>/trial_<n>/` holding the full JSON event transcript and the project the agent left behind. A row nobody can audit is a rumor, so all of it is kept.
 
-Trials run on your machine like any normal agent session. The live throwaway project sits outside the benchmark checkout, then moves under `results/` after the harness exits for auditing. `claude` runs with permissions skipped inside that project; `codex` uses its own workspace-write sandbox and an ephemeral home containing only your auth. Only run rows on a machine where you would run those agents anyway; containerized trials are a planned hardening step.
+Trials run on your machine like any normal agent session. The live throwaway project sits outside the benchmark checkout, then moves under `results/` after the harness exits for auditing. `claude` and `agy` run with permissions skipped inside that project (`agy` also loads the contributor's global `~/.gemini` customizations and saves sessions, so run `agy` rows from a clean profile); `codex` uses its own workspace-write sandbox and an ephemeral home containing only your auth; `grok` runs with approvals skipped in an isolated home. Only run rows on a machine where you would run those agents anyway; containerized trials are a planned hardening step.
 
 ## Submitting a row
 

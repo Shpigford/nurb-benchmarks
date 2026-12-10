@@ -89,11 +89,14 @@ def runs_note(count):
     return "no runs on the board yet" if count == 0 else f"{count} run{'s' if count != 1 else ''} on the board"
 
 
+_EFFORT_SUFFIX = re.compile(r"-(?:low|medium|high|xhigh|max)$")
+
+
 def detected():
     """Harnesses actually on this machine, with versions."""
     out = []
     for name in sorted(harnesses.HARNESSES):
-        if shutil.which(name):
+        if shutil.which(harnesses.binary(name)):
             out.append((name, harnesses.version(name)))
     return out
 
@@ -103,14 +106,19 @@ def flagship(name):
     list newest first, so a curated menu missing the top entry is out of date.
     Older tiers we deliberately leave off the menu never trigger it. Best-effort:
     claude has no list command, and any failure just skips the nudge."""
-    probes = {"codex": ["codex", "debug", "models"], "grok": ["grok", "models"]}
+    probes = {
+        "codex": ["codex", "debug", "models"],
+        "grok": ["grok", "models"],
+        "antigravity": [harnesses.binary("antigravity"), "models"],
+    }
     cmd = probes.get(name)
     if not cmd:
         return None
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.SubprocessError):
         return None
+    out = done.stdout
     if name == "codex":
         try:
             data = json.loads(out[out.index("{"):])
@@ -119,6 +127,14 @@ def flagship(name):
         for m in data.get("models", []):
             if m.get("visibility") == "list" and m.get("slug"):
                 return m["slug"]
+        return None
+    if name == "antigravity":
+        if done.returncode != 0:
+            return None
+        for line in out.splitlines():
+            fields = line.strip().split()
+            if fields:
+                return _EFFORT_SUFFIX.sub("", fields[0])
         return None
     for line in out.splitlines():
         line = line.strip()
@@ -280,7 +296,7 @@ def main():
             sys.exit(
                 "No supported agent CLI found on PATH. Install claude "
                 "(https://claude.com/claude-code), codex (https://openai.com/codex), "
-                "or grok (https://x.ai), sign in, and rerun."
+                "grok (https://x.ai), or agy (https://antigravity.google), sign in, and rerun."
             )
         needed = most_needed(catalog(), counts, [n for n, _ in have])
         options = [(n, f"{style(n, BOLD)} {style(f'({v})', DIM)}") for n, v in have]
@@ -297,8 +313,10 @@ def main():
         )
         if name == "needed":
             name, picked, picked_effort = nname, nentry, neffort
-    if not shutil.which(name):
-        sys.exit(f"{name} is not on PATH on this machine.")
+    exe = harnesses.binary(name)
+    if not shutil.which(exe):
+        missing = f"{exe} ({name})" if exe != name else name
+        sys.exit(f"{missing} is not on PATH on this machine.")
 
     menu = catalog().get(name, [])
     newest = flagship(name)

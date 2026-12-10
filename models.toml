@@ -5,9 +5,10 @@
 #
 # Ids are pinned, never floating aliases: the claude CLI accepts "opus" but that
 # alias resolves to a different model after every release, and rows pool on the id,
-# so an alias would silently mix models in one leaderboard row. The codex and grok
-# menus come from their CLIs' own catalogs (`codex debug models`, `grok models`),
-# which the wizard cross-checks at startup to catch this file going stale.
+# so an alias would silently mix models in one leaderboard row. The codex, grok,
+# and antigravity menus come from their CLIs' own catalogs (`codex debug models`,
+# `grok models`, `agy models`), which the wizard cross-checks at startup to catch
+# this file going stale.
 
 [[claude]]
 id = "claude-fable-5"
@@ -56,3 +57,21 @@ id = "grok-4.6"
 label = "Grok 4.6"
 efforts = ["low", "medium", "high", "xhigh"]
 default_effort = "high"
+
+[[antigravity]]
+id = "gemini-4-neon"
+label = "Gemini 4 Neon (default)"
+efforts = ["low", "medium", "high", "xhigh"]
+default_effort = "medium"
+
+[[antigravity]]
+id = "gemini-4-carbon"
+label = "Gemini 4 Carbon (frontier)"
+efforts = ["low", "medium", "high"]
+default_effort = "medium"
+
+[[antigravity]]
+id = "gemini-4-hydrogen"
+label = "Gemini 4 Hydrogen (budget)"
+efforts = ["low", "medium", "high", "xhigh"]
+default_effort = "medium"

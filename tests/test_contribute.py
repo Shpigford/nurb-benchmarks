@@ -28,9 +28,51 @@ def test_catalog_offers_real_ids():
     assert {"claude-fable-5", "claude-opus-5", "claude-sonnet-5"} <= claude_ids
     # Floating aliases would pool different models into one leaderboard row.
     assert not claude_ids & {"fable", "opus", "sonnet", "haiku"}
+    agy_ids = {m["id"] for m in book["antigravity"]}
+    assert {"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"} <= agy_ids
+    for entry in book["antigravity"]:
+        assert not contribute._EFFORT_SUFFIX.search(entry["id"])
     for entries in book.values():
         for entry in entries:
             assert entry["default_effort"] in entry["efforts"]
+
+
+def test_detected_and_flagship_use_the_harness_binary(tmp_path, monkeypatch):
+    """antigravity's binary is agy, not antigravity: detection, version capture,
+    and flagship probing must all resolve agy."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    mode_file = tmp_path / "mode"
+    mode_file.write_text("signed_in", encoding="utf-8")
+    agy = bin_dir / "agy"
+    agy.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, sys\n"
+        "if sys.argv[1:] == ['--version']:\n"
+        "    print('1.5.28')\n"
+        "elif sys.argv[1:] == ['models']:\n"
+        f"    if pathlib.Path({str(mode_file)!r}).read_text() == 'signed_in':\n"
+        "        print('Fetching available models...', file=sys.stderr)\n"
+        "        print('gemini-4-neon-high\\tGemini 4 Neon (High)')\n"
+        "        print('gemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)')\n"
+        "    else:\n"
+        "        print('Error: Please sign in to view available models.', file=sys.stderr)\n"
+        "        sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    agy.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    assert contribute.detected() == [("antigravity", "1.5.28")]
+    assert contribute.flagship("antigravity") == "gemini-4-neon"
+
+    mode_file.write_text("signed_out", encoding="utf-8")
+    assert contribute.flagship("antigravity") is None
+
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(sys, "argv", ["contribute", "--harness", "antigravity"])
+    with pytest.raises(SystemExit, match=r"agy \(antigravity\) is not on PATH"):
+        contribute.main()
 
 
 def test_most_needed_ranks_empty_rows_first(tmp_path):
